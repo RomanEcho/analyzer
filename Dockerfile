@@ -12,6 +12,7 @@ WORKDIR /app
 COPY --from=builder /usr/local/lib/python3.12/site-packages /usr/local/lib/python3.12/site-packages
 COPY --from=builder /usr/local/bin /usr/local/bin
 COPY . .
+RUN mkdir -p /data/models && chown romanecho:romanecho /data/models
 
 USER romanecho
 CMD ["python", "-m", "analyzer"]
