@@ -9,6 +9,7 @@ import sys
 import time
 from datetime import UTC, datetime
 
+from analyzer.classifier import classify_sources, train_isolation_forest
 from analyzer.config import Config
 from analyzer.db import Observation, check_connection, make_session
 from analyzer.statistical import detect_statistical_anomalies
@@ -59,17 +60,21 @@ def main() -> None:
                     if _shutdown:
                         break
 
-                    count = detect_statistical_anomalies(session, config, obs.id)
+                    stat_count = detect_statistical_anomalies(session, config, obs.id)
+                    if_count = train_isolation_forest(session, config, obs.id)
+                    classify_sources(session, config, obs.id)
+
+                    obs.status = "analyzed"
+                    obs.updated_at = datetime.now(UTC)
+                    session.commit()
                     analyzed += 1
 
-                    if count > 0:
-                        obs.status = "analyzed"
-                        obs.updated_at = datetime.now(UTC)
-                    else:
-                        obs.status = "analyzed"
-                        obs.updated_at = datetime.now(UTC)
-
-                    session.commit()
+                    log.info(
+                        "Observation %d: %d stat + %d IF anomalies",
+                        obs.id,
+                        stat_count,
+                        if_count,
+                    )
 
         except Exception:
             log.exception("Analysis cycle failed")
