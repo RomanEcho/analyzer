@@ -28,7 +28,7 @@ class Config:
         default_factory=lambda: os.environ.get("S3_BUCKET", "romanecho")
     )
     sigma_threshold: float = field(
-        default_factory=lambda: float(os.environ.get("ANOMALY_SIGMA", "5.0"))
+        default_factory=lambda: float(os.environ.get("ANOMALY_SIGMA", "7.0"))
     )
     min_sources_per_obs: int = field(
         default_factory=lambda: int(os.environ.get("MIN_SOURCES_PER_OBS", "100"))
