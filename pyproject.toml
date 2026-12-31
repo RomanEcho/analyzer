@@ -31,6 +31,9 @@ dev = [
     "isort>=5.13",
 ]
 
+[tool.hatch.build.targets.wheel]
+packages = ["src/analyzer"]
+
 [tool.black]
 line-length = 88
 
