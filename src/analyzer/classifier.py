@@ -1,4 +1,11 @@
-"""ML-based source classification using Isolation Forest and feature engineering."""
+"""Source classification and unsupervised anomaly flagging.
+
+Classification uses morphological rules (sharpness, roundness, FWHM)
+to separate point sources, extended objects, and artifacts.
+
+Isolation Forest flags multi-dimensional outliers for further
+investigation — these are NOT confirmed anomalies, only candidates.
+"""
 
 from __future__ import annotations
 
@@ -29,15 +36,12 @@ def extract_features(sources: list[Source]) -> np.ndarray:
     features = np.array(
         [
             [
-                s.flux,
-                s.peak,
                 s.sharpness,
                 s.roundness,
-                s.fwhm,
-                s.mag if s.mag is not None else -99.0,
-                s.peak / s.flux if s.flux != 0 else 0.0,
+                s.fwhm if s.fwhm is not None else 0.0,
                 abs(s.sharpness),
                 abs(s.roundness),
+                s.peak / s.flux if s.flux and s.flux != 0 else 0.0,
             ]
             for s in sources
         ]
@@ -48,11 +52,13 @@ def extract_features(sources: list[Source]) -> np.ndarray:
 def train_isolation_forest(
     session: Session, config: Config, observation_id: int
 ) -> int:
-    """Train Isolation Forest on one observation's sources and flag anomalies.
+    """Flag multi-dimensional morphological outliers for investigation.
 
-    The model learns the normal distribution of source features and
-    flags outliers. This is unsupervised — no labeled training data needed.
-    Returns number of anomalies found.
+    Uses Isolation Forest on shape features (NOT flux — brightness
+    variation is expected). Contamination set to 0.005 (0.5%) to
+    keep candidate rate scientifically reasonable.
+
+    These are candidates for further analysis, not confirmed anomalies.
     """
     sources = (
         session.query(Source).filter(Source.observation_id == observation_id).all()
@@ -61,14 +67,18 @@ def train_isolation_forest(
     if len(sources) < config.min_sources_per_obs:
         return 0
 
-    features = extract_features(sources)
+    good_sources = [s for s in sources if _has_valid_morphology(s)]
+    if len(good_sources) < config.min_sources_per_obs:
+        return 0
+
+    features = extract_features(good_sources)
 
     scaler = RobustScaler()
     features_scaled = scaler.fit_transform(features)
 
     model = IsolationForest(
         n_estimators=100,
-        contamination=0.01,
+        contamination=0.005,
         random_state=42,
         n_jobs=1,
     )
@@ -80,33 +90,34 @@ def train_isolation_forest(
     anomaly_count = 0
     for i, (pred, score) in enumerate(zip(predictions, scores)):
         if pred == -1:
-            src = sources[i]
+            src = good_sources[i]
             existing = (
                 session.query(Anomaly)
                 .filter(
                     Anomaly.source_id == src.id,
-                    Anomaly.anomaly_type == "isolation_forest",
+                    Anomaly.anomaly_type == "morphology_outlier",
                 )
                 .first()
             )
             if existing:
                 continue
 
-            confidence = min(max(-score, 0.0), 1.0)
+            raw_score = min(max(-score, 0.0), 1.0)
             feat = features[i]
             desc = (
-                f"IF anomaly: score={score:.4f}, "
-                f"flux={feat[0]:.4g}, peak={feat[1]:.4g}, "
-                f"sharp={feat[2]:.4g}, round={feat[3]:.4g}"
+                f"Morphology outlier (investigate): "
+                f"IF_score={score:.4f}, "
+                f"sharp={feat[0]:.4g}, round={feat[1]:.4g}, "
+                f"fwhm={feat[2]:.4g}, peak_flux_ratio={feat[5]:.4g}"
             )
 
             anomaly = Anomaly(
                 source_id=src.id,
                 observation_id=observation_id,
-                anomaly_type="isolation_forest",
-                confidence=confidence,
+                anomaly_type="morphology_outlier",
+                confidence=raw_score,
                 description=desc,
-                status="new",
+                status="candidate",
             )
             session.add(anomaly)
             anomaly_count += 1
@@ -117,11 +128,14 @@ def train_isolation_forest(
         joblib.dump({"model": model, "scaler": scaler}, model_path)
 
     session.commit()
+
+    pct = (anomaly_count / len(good_sources) * 100) if good_sources else 0
     log.info(
-        "Observation %d: %d IF anomalies from %d sources",
+        "Observation %d: %d morphology outlier candidates from %d sources (%.2f%%)",
         observation_id,
         anomaly_count,
-        len(sources),
+        len(good_sources),
+        pct,
     )
     return anomaly_count
 
@@ -129,16 +143,13 @@ def train_isolation_forest(
 def classify_sources(
     session: Session, config: Config, observation_id: int
 ) -> dict[str, int]:
-    """Classify sources using simple heuristic rules.
+    """Classify sources by morphology.
 
-    Categories:
-    - star: point-like, normal sharpness/roundness
-    - extended: resolved, low sharpness
-    - artifact: extreme roundness or sharpness
-    - bright: very high flux
-    - faint: very low flux
-
-    Returns counts per category.
+    Categories based on PSF shape, not brightness:
+    - point_source: consistent with PSF (normal star)
+    - extended: resolved, broader than PSF
+    - artifact: extreme shape parameters, likely not real
+    - saturated: very high peak/flux ratio suggesting saturation
     """
     sources = (
         session.query(Source).filter(Source.observation_id == observation_id).all()
@@ -147,23 +158,24 @@ def classify_sources(
     if len(sources) < 10:
         return {}
 
-    fluxes = np.array([s.flux for s in sources])
-    flux_median = np.median(fluxes)
-    flux_std = np.std(fluxes)
-
     counts: dict[str, int] = {}
 
     for src in sources:
-        if abs(src.roundness) > 0.5 or abs(src.sharpness) > 2.0:
+        if src.sharpness is None or src.roundness is None:
+            cat = "unclassified"
+        elif abs(src.roundness) > 0.5 or abs(src.sharpness) > 2.0:
             cat = "artifact"
-        elif src.flux > flux_median + 3 * flux_std:
-            cat = "bright"
-        elif src.flux < flux_median - 2 * flux_std and src.flux > 0:
-            cat = "faint"
-        elif abs(src.sharpness) < 0.3:
+        elif src.fwhm is not None and src.fwhm > 8.0:
             cat = "extended"
+        elif (
+            src.peak is not None
+            and src.flux is not None
+            and src.flux > 0
+            and src.peak / src.flux > 0.9
+        ):
+            cat = "saturated"
         else:
-            cat = "star"
+            cat = "point_source"
 
         counts[cat] = counts.get(cat, 0) + 1
 
@@ -173,3 +185,12 @@ def classify_sources(
         json.dumps(counts, sort_keys=True),
     )
     return counts
+
+
+def _has_valid_morphology(src: Source) -> bool:
+    """Check source has valid shape measurements for IF analysis."""
+    if src.flux is None or src.flux <= 0:
+        return False
+    if src.sharpness is None or src.roundness is None:
+        return False
+    return src.peak is not None
