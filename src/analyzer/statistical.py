@@ -69,19 +69,19 @@ def detect_statistical_anomalies(
             if existing:
                 continue
 
+            desc = (
+                f"{metric_name}: value={values[idx]:.4g}, "
+                f"median={median_val:.4g}, MAD={mad_val:.4g}, "
+                f"z_score={z_score:.2f}"
+            )
+
             anomaly = Anomaly(
                 source_id=src.id,
                 observation_id=observation_id,
                 anomaly_type=metric_name,
-                score=float(abs(z_score)),
-                details={
-                    "value": float(values[idx]),
-                    "median": median_val,
-                    "mad": mad_val,
-                    "z_score": float(z_score),
-                    "metric": metric_name,
-                },
-                status="candidate",
+                confidence=min(float(abs(z_score)) / 10.0, 1.0),
+                description=desc,
+                status="new",
             )
             session.add(anomaly)
             anomaly_count += 1

@@ -50,15 +50,18 @@ class Anomaly(Base):
     __tablename__ = "anomalies"
 
     id: Mapped[int] = mapped_column(sa.BigInteger, primary_key=True, autoincrement=True)
-    source_id: Mapped[int] = mapped_column(sa.BigInteger)
+    source_id: Mapped[int | None] = mapped_column(sa.BigInteger)
     observation_id: Mapped[int] = mapped_column(sa.BigInteger)
     anomaly_type: Mapped[str] = mapped_column(sa.Text)
-    score: Mapped[float] = mapped_column(sa.Float)
-    details: Mapped[dict | None] = mapped_column(sa.JSON)
-    status: Mapped[str] = mapped_column(sa.Text, default="candidate")
+    confidence: Mapped[float] = mapped_column(sa.Float)
+    description: Mapped[str | None] = mapped_column(sa.Text)
+    evidence_path: Mapped[str | None] = mapped_column(sa.Text)
+    catalog_match: Mapped[str | None] = mapped_column(sa.Text)
+    status: Mapped[str] = mapped_column(sa.Text, default="new")
     created_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), default=lambda: datetime.now(UTC)
     )
+    reviewed_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
 
 
 class Job(Base):
