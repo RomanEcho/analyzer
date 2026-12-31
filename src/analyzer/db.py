@@ -36,7 +36,7 @@ class Source(Base):
     id: Mapped[int] = mapped_column(sa.BigInteger, primary_key=True)
     observation_id: Mapped[int] = mapped_column(sa.BigInteger)
     ra: Mapped[float] = mapped_column(sa.Float)
-    dec_: Mapped[float] = mapped_column("dec", sa.Float)
+    dec_: Mapped[float] = mapped_column("dec_", sa.Float)
     flux: Mapped[float] = mapped_column(sa.Float)
     peak: Mapped[float] = mapped_column(sa.Float)
     fwhm: Mapped[float] = mapped_column(sa.Float)
